@@ -1,0 +1,11 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"id": "custom.beatlayoutgen",
+	"name": "Beat Layout Generator",
+	"version": "v1.0.0",
+	"developer": "LayoutCreator",
+	"description": "Generates click-synced layouts with speed changes and deco styles from your level's song."
+}
