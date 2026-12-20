@@ -1,0 +1,25 @@
+name: Build Geode Mod
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@main
+        id: build
+        with:
+          target: Win64
+
+      - name: Upload mod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeatLayoutGenerator
+          path: ${{ steps.build.outputs.build-output }}
