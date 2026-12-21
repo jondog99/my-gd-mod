@@ -13,19 +13,51 @@ using namespace geode::prelude;
 enum class DecoStyle { AtmosphericArt = 0, ModernContrast = 1, NeonOverdrive = 2 };
 struct BeatEvent { float timeSec; float energy; float bass; bool isStrong; };
 
-// Global click recorder state
-static bool g_isRecordingClicks = false;
-static std::vector<float> g_recordedClickTimes;
+static bool g_liveClickBuild = false;
+static DecoStyle g_liveStyle = DecoStyle::AtmosphericArt;
+static float g_liveLastBuiltX = 15.0f;
+static float g_liveCurrentY = 15.0f;
+static int g_liveStepCount = 0;
 
-class $modify(ClickRecGameLayer, GJBaseGameLayer) {
+float snapGrid(float val) {
+    return std::round((val - 15.0f) / 30.0f) * 30.0f + 15.0f;
+}
+
+std::string buildSingleSegment(float& prevEndX, float& currentY, float targetClickX, bool isStrong, DecoStyle style, int stepIdx);
+
+class $modify(LiveBuildGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
-        if (down && isPlayer1 && g_isRecordingClicks) {
-            float t = static_cast<float>(this->m_gameState.m_levelTime);
-            if (t > 0.15f && (g_recordedClickTimes.empty() || (t - g_recordedClickTimes.back()) > 0.12f)) {
-                g_recordedClickTimes.push_back(t);
+        if (!down || !isPlayer1 || !g_liveClickBuild || !this->m_player1) return;
+
+        auto* editor = LevelEditorLayer::get();
+        if (!editor) return;
+
+        float playerX = this->m_player1->getPositionX();
+        if (playerX <= g_liveLastBuiltX + 45.0f) return;
+
+        // First click initializes the color triggers and safe starting runway
+        std::string chunkStr;
+        if (g_liveStepCount == 0) {
+            if (style == DecoStyle::AtmosphericArt) {
+                chunkStr += "1,899,2,15,3,330,7,18,8,20,9,28,10,0,23,1000;1,899,2,15,3,300,7,10,8,12,9,16,10,0,23,1001;";
+                chunkStr += "1,899,2,15,3,270,7,235,8,240,9,245,10,0,23,1;1,899,2,15,3,240,7,22,8,25,9,35,10,0,23,2;";
+                chunkStr += "1,899,2,15,3,210,7,255,8,210,9,120,10,0,23,3;1,899,2,15,3,180,7,32,8,36,9,48,10,0,23,4;";
+            } else if (g_liveStyle == DecoStyle::ModernContrast) {
+                chunkStr += "1,899,2,15,3,330,7,15,8,22,9,42,10,0,23,1000;1,899,2,15,3,300,7,10,8,14,9,28,10,0,23,1001;";
+                chunkStr += "1,899,2,15,3,270,7,255,8,255,9,255,10,0,23,1;1,899,2,15,3,240,7,26,8,36,9,66,10,0,23,2;";
+                chunkStr += "1,899,2,15,3,210,7,255,8,85,9,115,10,0,23,3;1,899,2,15,3,180,7,22,8,32,9,58,10,0,23,4;";
+            } else {
+                chunkStr += "1,899,2,15,3,330,7,16,8,10,9,32,10,0,23,1000;1,899,2,15,3,300,7,10,8,6,9,20,10,0,23,1001;";
+                chunkStr += "1,899,2,15,3,270,7,0,8,245,9,255,10,0,23,1;1,899,2,15,3,240,7,24,8,16,9,48,10,0,23,2;";
+                chunkStr += "1,899,2,15,3,210,7,255,8,40,9,180,10,0,23,3;1,899,2,15,3,180,7,32,8,20,9,62,10,0,23,4;";
             }
         }
+
+        // Spawn the exact segment around the player's current X position right now!
+        chunkStr += buildSingleSegment(g_liveLastBuiltX, g_liveCurrentY, snapGrid(playerX), (g_liveStepCount % 2 == 0), g_liveStyle, g_liveStepCount);
+        g_liveStepCount++;
+        editor->createObjectsFromString(chunkStr, true, false);
     }
 };
 
@@ -54,7 +86,7 @@ std::vector<BeatEvent> analyzeSongAudio(std::string const& songPath, float sensi
     unsigned int chunkBytes = static_cast<unsigned int>(sampleRate * 0.035f) * bytesPerSample;
     std::vector<uint8_t> buffer(chunkBytes);
     float prevEnergy = 0.0f, lastBeatTime = -1.0f;
-    float minGap = 0.30f + (1.0f - sensitivity) * 0.30f;
+    float minGap = 0.32f + (1.0f - sensitivity) * 0.30f;
 
     for (unsigned int offset = 0; offset + chunkBytes < totalBytes; offset += chunkBytes) {
         float currentTime = static_cast<float>(offset) / (sampleRate * bytesPerSample);
@@ -85,10 +117,6 @@ std::vector<BeatEvent> analyzeSongAudio(std::string const& songPath, float sensi
     sound->release();
     return beats;
 }
-
-float snapGrid(float val) {
-    return std::round((val - 15.0f) / 30.0f) * 30.0f + 15.0f;
-}
 void buildArtStructure(std::string& str, float x1, float x2, float topY, DecoStyle style, int seed) {
     float startX = snapGrid(x1);
     float endX = std::max(startX, snapGrid(x2));
@@ -98,27 +126,25 @@ void buildArtStructure(std::string& str, float x1, float x2, float topY, DecoSty
         bool isLeftEdge = (x <= startX + 1.0f);
         bool isRightEdge = (x >= endX - 1.0f);
 
-        // 1. Solid playable top block (ID 1) + crisp top border (ID 503) + inner accent strip (ID 504)
+        // 1. Solid playable surface block (ID 1) + crisp top border + inner glow line
         str += fmt::format("1,1,2,{},3,{},21,2,24,1;", x, y);
         str += fmt::format("1,503,2,{},3,{},21,1,24,3;", x, y + 14.0f);
         str += fmt::format("1,504,2,{},3,{},21,3,24,2;", x, y + 8.0f);
 
-        // 2. Layered interior structure down to floor (Y = 15)
+        // 2. Layered interior structure down to Y = 15
         for (float fillY = y - 30.0f; fillY >= 15.0f; fillY -= 30.0f) {
             str += fmt::format("1,1,2,{},3,{},21,2,24,1;", x, fillY);
             int gx = static_cast<int>((x - startX) / 30.0f);
             int gy = static_cast<int>((y - fillY) / 30.0f);
             if (!isLeftEdge && !isRightEdge && (gx % 2 == 1) && (gy % 2 == 1)) {
-                // Glowing core crystal / lit window (pulses on beat!)
                 str += fmt::format("1,211,2,{},3,{},21,3,24,2,32,0.5;", x, fillY);
                 str += fmt::format("1,1700,2,{},3,{},21,1,24,3,32,0.45;", x, fillY);
             } else {
-                // Layered geometric framing (ID 468 + ID 473)
                 str += fmt::format("1,468,2,{},3,{},21,2,24,2;", x, fillY);
             }
         }
 
-        // 3. Vertical side trims + decorative corner brackets
+        // 3. Side border trims & corner brackets
         if (isLeftEdge) {
             for (float ey = y; ey >= 15.0f; ey -= 30.0f)
                 str += fmt::format("1,503,2,{},3,{},5,-90,21,1,24,3;", x - 14.0f, ey);
@@ -139,26 +165,80 @@ void buildArtStructure(std::string& str, float x1, float x2, float topY, DecoSty
     // 5. Multi-layered Background Parallax Architecture (Z = -4 & Z = -5, Col 4)
     float midX = snapGrid((startX + endX) * 0.5f);
     if (seed % 3 == 0) {
-        // Layered mountain / cathedral spire silhouette
         for (int tier = 0; tier < 4; ++tier) {
             str += fmt::format("1,693,2,{},3,{},21,4,24,-4,32,{};", midX, 60.0f + tier * 42.0f, 2.5f - tier * 0.4f);
         }
         str += fmt::format("1,1700,2,{},3,225,21,3,24,-3,32,0.8;", midX);
     } else if (seed % 3 == 1) {
-        // Twin background towers with glowing bridge beam
         str += fmt::format("1,211,2,{},3,135,21,4,24,-5,32,2.8;", midX - 45.0f);
         str += fmt::format("1,211,2,{},3,165,21,4,24,-5,32,2.4;", midX + 45.0f);
         str += fmt::format("1,504,2,{},3,195,21,3,24,-4,32,2.2;", midX);
     } else {
-        // Floating background geometric rings & pillars
         str += fmt::format("1,1700,2,{},3,180,21,4,24,-4,32,2.6;", midX);
         str += fmt::format("1,693,2,{},3,90,21,4,24,-5,32,2.2;", midX);
     }
 }
-std::string buildLayoutString(std::vector<BeatEvent> const& events, DecoStyle style, bool isUserClicks) {
-    std::string levelStr;
+// Builds a single click-synced obstacle segment centered on `clickX` with ZERO impossible ground walls!
+std::string buildSingleSegment(float& prevEndX, float& currentY, float clickX, bool isStrong, DecoStyle style, int stepIdx) {
+    std::string segStr;
+    if (clickX <= prevEndX + 30.0f) return segStr;
 
-    // Color triggers at X = 15 (BG, Ground, Col 1 Trim, Col 2 Dark Core, Col 3 Pulse Glow, Col 4 BG Art)
+    // Beat-synced Pulse Triggers at exact click X
+    segStr += fmt::format("1,1006,2,{},3,330,7,255,8,255,9,255,45,0.03,46,0.05,47,0.25,51,3;", clickX);
+    if (isStrong) {
+        segStr += fmt::format("1,1006,2,{},3,300,7,55,8,60,9,85,45,0.02,46,0.04,47,0.22,51,1000;", clickX);
+    }
+
+    // Continuous safe runway up to `clickX` at `currentY` so the player NEVER drops onto bare ground into a wall!
+    int pattern = stepIdx % 4;
+
+    if (pattern == 0) {
+        // PATTERN 0: Continuous solid platform + single spike right past `clickX` (player jumps at `clickX`!)
+        float platEnd = clickX + 90.0f;
+        buildArtStructure(segStr, prevEndX, platEnd, currentY, style, stepIdx);
+        segStr += fmt::format("1,8,2,{},3,{},21,1,24,3;", clickX + 30.0f, currentY + 30.0f);
+        prevEndX = platEnd;
+    } else if (pattern == 1) {
+        // PATTERN 1: Smooth +1 Block Step-Up (+30 units) right at `clickX`!
+        // Runway goes all the way to `clickX`, then next platform starts at `clickX + 30` at `currentY + 30`!
+        buildArtStructure(segStr, prevEndX, clickX, currentY, style, stepIdx);
+        float nextY = std::min(currentY + 30.0f, 165.0f);
+        float landEnd = clickX + 90.0f;
+        buildArtStructure(segStr, clickX + 30.0f, landEnd, nextY, style, stepIdx + 1);
+        currentY = nextY;
+        prevEndX = landEnd;
+    } else if (pattern == 2) {
+        // PATTERN 2: Elevated Ledge + Click-Synced Orb at `clickX + 30`!
+        // First ensure we are at least at `Y = 45` so the orb bridges cleanly across elevated platforms
+        if (currentY < 45.0f) {
+            buildArtStructure(segStr, prevEndX, clickX, 45.0f, style, stepIdx);
+            currentY = 45.0f;
+            prevEndX = clickX;
+            return segStr;
+        }
+        buildArtStructure(segStr, prevEndX, clickX, currentY, style, stepIdx);
+        int orbID = isStrong ? 36 : 141; // Yellow or Pink Orb
+        float orbX = clickX + 60.0f;
+        segStr += fmt::format("1,{},2,{},3,{},24,4;", orbID, orbX, currentY + 30.0f);
+        float landStart = orbX + 60.0f;
+        float landEnd = landStart + 90.0f;
+        buildArtStructure(segStr, landStart, landEnd, currentY, style, stepIdx + 2);
+        prevEndX = landEnd;
+    } else {
+        // PATTERN 3: Smooth Step-Down (-30 units) off `clickX`!
+        buildArtStructure(segStr, prevEndX, clickX, currentY, style, stepIdx);
+        float nextY = std::max(currentY - 30.0f, 15.0f);
+        float landEnd = clickX + 120.0f;
+        buildArtStructure(segStr, clickX + 60.0f, landEnd, nextY, style, stepIdx + 3);
+        currentY = nextY;
+        prevEndX = landEnd;
+    }
+
+    return segStr;
+}
+
+std::string buildFullAutoLayout(std::vector<BeatEvent> const& beats, DecoStyle style) {
+    std::string levelStr;
     if (style == DecoStyle::AtmosphericArt) {
         levelStr += "1,899,2,15,3,330,7,18,8,20,9,28,10,0,23,1000;1,899,2,15,3,300,7,10,8,12,9,16,10,0,23,1001;";
         levelStr += "1,899,2,15,3,270,7,235,8,240,9,245,10,0,23,1;1,899,2,15,3,240,7,22,8,25,9,35,10,0,23,2;";
@@ -173,84 +253,39 @@ std::string buildLayoutString(std::vector<BeatEvent> const& events, DecoStyle st
         levelStr += "1,899,2,15,3,210,7,255,8,40,9,180,10,0,23,3;1,899,2,15,3,180,7,32,8,20,9,62,10,0,23,4;";
     }
 
-    // Exact GD 1x speed = 311.58 units/sec!
     const float speed1x = 311.58f;
-    float currentY = 15.0f; // Starts FLUSH with the ground so you NEVER crash on spawn!
     float prevEndX = 15.0f;
-    std::mt19937 rng(77);
-    int lastPattern = -1;
+    float currentY = 15.0f; // Starts flush at Y = 15 (zero wall crash!)
 
-    for (size_t i = 0; i < events.size(); ++i) {
-        // Exact X coordinate where the player is at timestamp `events[i].timeSec`!
-        float clickX = snapGrid(events[i].timeSec * speed1x);
-        if (clickX <= prevEndX + 60.0f) continue;
-
-        // Beat-synced Pulse Triggers at exact click position
-        levelStr += fmt::format("1,1006,2,{},3,330,7,255,8,255,9,255,45,0.03,46,0.05,47,0.25,51,3;", clickX);
-        if (events[i].isStrong) {
-            levelStr += fmt::format("1,1006,2,{},3,300,7,55,8,60,9,85,45,0.02,46,0.04,47,0.22,51,1000;", clickX);
-        }
-
-        int pattern = rng() % 4;
-        if (pattern == lastPattern) pattern = (pattern + 1) % 4;
-        lastPattern = pattern;
-
-        if (pattern == 0) {
-            // PATTERN 0: Ground/Platform Spike Jump right at `clickX`!
-            // Player runs on `currentY`, clicks right before `clickX + 30` to clear the spike!
-            float platEnd = clickX + 90.0f;
-            buildArtStructure(levelStr, prevEndX, platEnd, currentY, style, static_cast<int>(i));
-            levelStr += fmt::format("1,8,2,{},3,{},21,1,24,3;", clickX + 30.0f, currentY + 30.0f);
-            prevEndX = platEnd;
-        } else if (pattern == 1) {
-            // PATTERN 1: Step-Up (+30 units) right at `clickX`!
-            // Platform ends at `clickX`, next platform starts at `clickX + 60` one block higher (+30)!
-            buildArtStructure(levelStr, prevEndX, clickX, currentY, style, static_cast<int>(i));
-            float nextY = std::min(currentY + 30.0f, 165.0f);
-            float landEnd = clickX + 120.0f;
-            buildArtStructure(levelStr, clickX + 60.0f, landEnd, nextY, style, static_cast<int>(i + 1));
-            currentY = nextY;
-            prevEndX = landEnd;
-        } else if (pattern == 2) {
-            // PATTERN 2: Click-Synced Yellow/Pink Orb right at `clickX`!
-            // Player jumps off ledge at `clickX - 60`, hits the Orb right at `clickX`, lands at `clickX + 90`!
-            float ledgeEnd = std::max(prevEndX + 30.0f, clickX - 60.0f);
-            buildArtStructure(levelStr, prevEndX, ledgeEnd, currentY, style, static_cast<int>(i));
-            int orbID = events[i].isStrong ? 36 : 141;
-            levelStr += fmt::format("1,{},2,{},3,{},24,4;", orbID, clickX, currentY + 45.0f);
-            float landEnd = clickX + 150.0f;
-            buildArtStructure(levelStr, clickX + 90.0f, landEnd, currentY, style, static_cast<int>(i + 2));
-            prevEndX = landEnd;
-        } else {
-            // PATTERN 3: Drop-Down (-30 units) with jump off edge at `clickX`!
-            buildArtStructure(levelStr, prevEndX, clickX, currentY, style, static_cast<int>(i));
-            float nextY = std::max(currentY - 30.0f, 15.0f);
-            float landEnd = clickX + 150.0f;
-            buildArtStructure(levelStr, clickX + 90.0f, landEnd, nextY, style, static_cast<int>(i + 3));
-            currentY = nextY;
-            prevEndX = landEnd;
+    for (size_t i = 0; i < beats.size(); ++i) {
+        float clickX = snapGrid(beats[i].timeSec * speed1x);
+        if (clickX > prevEndX + 60.0f) {
+            levelStr += buildSingleSegment(prevEndX, currentY, clickX, beats[i].isStrong, style, static_cast<int>(i));
         }
     }
 
-    // Safe flat landing runway at end
     buildArtStructure(levelStr, prevEndX, prevEndX + 300.0f, currentY, style, 99);
     return levelStr;
 }
 class LayoutGenPopup : public geode::Popup {
 protected:
     EditorUI* m_editorUI = nullptr;
-    DecoStyle m_selectedStyle = DecoStyle::AtmosphericArt;
     float m_density = 0.55f;
     CCLabelBMFont* m_styleLabel = nullptr;
-    CCLabelBMFont* m_recStatusLabel = nullptr;
+    CCLabelBMFont* m_liveStatusLabel = nullptr;
 
     bool init(EditorUI* editorUI) {
-        if (!Popup::init(370.f, 250.f)) return false;
+        if (!Popup::init(370.f, 240.f)) return false;
         m_editorUI = editorUI;
-        this->setTitle("Click-Sync Layout & Art Gen");
+        this->setTitle("Live Click-Sync & Art Gen");
         auto winSize = m_mainLayer->getContentSize();
 
-        m_styleLabel = CCLabelBMFont::create("Style: Atmospheric Art (Warm Glow)", "goldFont.fnt");
+        const char* names[3] = {
+            "Style: Atmospheric Art (Warm Glow)",
+            "Style: Modern Contrast (Coral/White)",
+            "Style: Neon Overdrive (Cyan/Magenta)"
+        };
+        m_styleLabel = CCLabelBMFont::create(names[static_cast<int>(g_liveStyle)], "goldFont.fnt");
         m_styleLabel->setScale(0.55f);
         m_styleLabel->setPosition({ winSize.width / 2, winSize.height - 58.f });
         m_mainLayer->addChild(m_styleLabel);
@@ -258,40 +293,42 @@ protected:
         auto cycleStyleBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("Switch Art Style", "goldFont.fnt", "GJ_button_04.png", 0.65f), this, menu_selector(LayoutGenPopup::onCycleStyle));
         cycleStyleBtn->setPosition({ winSize.width / 2, winSize.height - 88.f });
 
-        std::string statusTxt = g_recordedClickTimes.empty()
-            ? "Recorded Clicks: 0 (Toggle REC & Playtest!)"
-            : fmt::format("Recorded Clicks: {} Ready!", g_recordedClickTimes.size());
-        m_recStatusLabel = CCLabelBMFont::create(statusTxt.c_str(), "bigFont.fnt");
-        m_recStatusLabel->setScale(0.45f);
-        m_recStatusLabel->setPosition({ winSize.width / 2, winSize.height - 122.f });
-        m_mainLayer->addChild(m_recStatusLabel);
+        m_liveStatusLabel = CCLabelBMFont::create(
+            g_liveClickBuild ? "Live Click-Build: ON (Tap in Playtest!)" : "Live Click-Build: OFF",
+            "bigFont.fnt"
+        );
+        m_liveStatusLabel->setScale(0.45f);
+        m_liveStatusLabel->setPosition({ winSize.width / 2, winSize.height - 122.f });
+        m_mainLayer->addChild(m_liveStatusLabel);
 
-        auto recToggleBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create(g_isRecordingClicks ? "Stop REC" : "Start REC Clicks", "goldFont.fnt", "GJ_button_06.png", 0.65f), this, menu_selector(LayoutGenPopup::onToggleRec));
-        recToggleBtn->setPosition({ winSize.width / 2 - 80.f, winSize.height - 154.f });
+        auto liveToggleBtn = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create(g_liveClickBuild ? "Turn OFF Live Build" : "Enable Live Click-Build", "goldFont.fnt", "GJ_button_01.png", 0.68f),
+            this, menu_selector(LayoutGenPopup::onToggleLive)
+        );
+        liveToggleBtn->setPosition({ winSize.width / 2 - 55.f, winSize.height - 156.f });
 
-        auto clearBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("Clear Clicks", "goldFont.fnt", "GJ_button_05.png", 0.65f), this, menu_selector(LayoutGenPopup::onClearClicks));
-        clearBtn->setPosition({ winSize.width / 2 + 80.f, winSize.height - 154.f });
+        auto resetPosBtn = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("Reset Pos", "goldFont.fnt", "GJ_button_05.png", 0.65f),
+            this, menu_selector(LayoutGenPopup::onResetLive)
+        );
+        resetPosBtn->setPosition({ winSize.width / 2 + 105.f, winSize.height - 156.f });
 
-        auto genClicksBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("Build From My Clicks!", "goldFont.fnt", "GJ_button_01.png", 0.72f), this, menu_selector(LayoutGenPopup::onGenerateFromClicks));
-        genClicksBtn->setPosition({ winSize.width / 2, 62.f });
-
-        auto genAutoBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("Auto-Beat Build", "goldFont.fnt", "GJ_button_02.png", 0.65f), this, menu_selector(LayoutGenPopup::onGenerateAuto));
-        genAutoBtn->setPosition({ winSize.width / 2, 26.f });
+        auto genAutoBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("Auto-Build Whole Song", "goldFont.fnt", "GJ_button_02.png", 0.7f), this, menu_selector(LayoutGenPopup::onGenerateAuto));
+        genAutoBtn->setPosition({ winSize.width / 2, 32.f });
 
         auto menu = CCMenu::create();
         menu->setPosition({ 0, 0 });
         menu->addChild(cycleStyleBtn);
-        menu->addChild(recToggleBtn);
-        menu->addChild(clearBtn);
-        menu->addChild(genClicksBtn);
+        menu->addChild(liveToggleBtn);
+        menu->addChild(resetPosBtn);
         menu->addChild(genAutoBtn);
         m_mainLayer->addChild(menu);
         return true;
     }
 
     void onCycleStyle(CCObject*) {
-        int next = (static_cast<int>(m_selectedStyle) + 1) % 3;
-        m_selectedStyle = static_cast<DecoStyle>(next);
+        int next = (static_cast<int>(g_liveStyle) + 1) % 3;
+        g_liveStyle = static_cast<DecoStyle>(next);
         const char* names[3] = {
             "Style: Atmospheric Art (Warm Glow)",
             "Style: Modern Contrast (Coral/White)",
@@ -300,34 +337,22 @@ protected:
         m_styleLabel->setString(names[next]);
     }
 
-    void onToggleRec(CCObject*) {
-        g_isRecordingClicks = !g_isRecordingClicks;
-        if (g_isRecordingClicks) {
-            g_recordedClickTimes.clear();
-            FLAlertLayer::create("Recording Armed!", "Close this popup, hit Playtest (Green Play button), and click to the beat of your song! Then open GEN again.", "Got It")->show();
+    void onToggleLive(CCObject*) {
+        g_liveClickBuild = !g_liveClickBuild;
+        if (g_liveClickBuild) {
+            g_liveLastBuiltX = 15.0f;
+            g_liveCurrentY = 15.0f;
+            g_liveStepCount = 0;
+            FLAlertLayer::create("Live Click-Build Active!", "Hit Playtest (Green Play button) and click to the beat! The level will generate in real time right up to where you click!", "Let's Go")->show();
         }
         this->onClose(nullptr);
     }
 
-    void onClearClicks(CCObject*) {
-        g_recordedClickTimes.clear();
-        m_recStatusLabel->setString("Recorded Clicks: 0 (Cleared)");
-    }
-
-    void onGenerateFromClicks(CCObject*) {
-        if (g_recordedClickTimes.empty()) {
-            FLAlertLayer::create("No Clicks Recorded", "Click 'Start REC Clicks', playtest the level and tap to the music first!", "OK")->show();
-            return;
-        }
-        std::vector<BeatEvent> events;
-        for (size_t i = 0; i < g_recordedClickTimes.size(); ++i) {
-            events.push_back({ g_recordedClickTimes[i], 0.3f, 0.25f, (i % 2 == 0) });
-        }
-        g_isRecordingClicks = false;
-        m_editorUI->m_editorLayer->createObjectsFromString(buildLayoutString(events, m_selectedStyle, true), true, true);
-        m_editorUI->updateButtons();
-        FLAlertLayer::create("Built From Your Clicks!", fmt::format("Generated {} custom synced obstacles around your exact taps!", events.size()).c_str(), "Playtest")->show();
-        this->onClose(nullptr);
+    void onResetLive(CCObject*) {
+        g_liveLastBuiltX = 15.0f;
+        g_liveCurrentY = 15.0f;
+        g_liveStepCount = 0;
+        m_liveStatusLabel->setString("Live Build Position Reset to Start!");
     }
 
     void onGenerateAuto(CCObject*) {
@@ -342,9 +367,9 @@ protected:
             FLAlertLayer::create("Audio Error", "Could not read song audio. Make sure it is downloaded!", "OK")->show();
             return;
         }
-        m_editorUI->m_editorLayer->createObjectsFromString(buildLayoutString(beats, m_selectedStyle, false), true, true);
+        m_editorUI->m_editorLayer->createObjectsFromString(buildFullAutoLayout(beats, g_liveStyle), true, true);
         m_editorUI->updateButtons();
-        FLAlertLayer::create("Auto-Level Built!", fmt::format("Built {} beat-synced sections!", beats.size()).c_str(), "Playtest")->show();
+        FLAlertLayer::create("Auto-Level Built!", fmt::format("Built {} spawn-safe synced sections!", beats.size()).c_str(), "Playtest")->show();
         this->onClose(nullptr);
     }
 
