@@ -36,10 +36,9 @@ class $modify(LiveBuildGameLayer, GJBaseGameLayer) {
         float playerX = this->m_player1->getPositionX();
         if (playerX <= g_liveLastBuiltX + 45.0f) return;
 
-        // First click initializes the color triggers and safe starting runway
         std::string chunkStr;
         if (g_liveStepCount == 0) {
-            if (style == DecoStyle::AtmosphericArt) {
+            if (g_liveStyle == DecoStyle::AtmosphericArt) {
                 chunkStr += "1,899,2,15,3,330,7,18,8,20,9,28,10,0,23,1000;1,899,2,15,3,300,7,10,8,12,9,16,10,0,23,1001;";
                 chunkStr += "1,899,2,15,3,270,7,235,8,240,9,245,10,0,23,1;1,899,2,15,3,240,7,22,8,25,9,35,10,0,23,2;";
                 chunkStr += "1,899,2,15,3,210,7,255,8,210,9,120,10,0,23,3;1,899,2,15,3,180,7,32,8,36,9,48,10,0,23,4;";
@@ -54,7 +53,6 @@ class $modify(LiveBuildGameLayer, GJBaseGameLayer) {
             }
         }
 
-        // Spawn the exact segment around the player's current X position right now!
         chunkStr += buildSingleSegment(g_liveLastBuiltX, g_liveCurrentY, snapGrid(playerX), (g_liveStepCount % 2 == 0), g_liveStyle, g_liveStepCount);
         g_liveStepCount++;
         editor->createObjectsFromString(chunkStr, true, false);
